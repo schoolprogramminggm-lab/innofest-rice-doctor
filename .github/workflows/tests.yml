@@ -1,0 +1,43 @@
+# Тесты на каждый push. Итог ставится отметкой «tests» на коммит: её читает Alex на ревью.
+name: tests
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STATUS_URL: repos/${{ github.repository }}/statuses/${{ github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Отметка «идут»
+        run: gh api "$STATUS_URL" -f context=tests -f state=pending -f description="тесты идут" -f target_url="$RUN_URL" --silent
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt pytest
+      - run: python -m pytest -q --junitxml=report.xml
+      - name: Отметка с результатом
+        if: always()
+        run: |
+          python3 - > result.txt <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
+          if not os.path.exists("report.xml"):
+              print("error|тесты не запустились")
+          else:
+              suites = list(ET.parse("report.xml").getroot().iter("testsuite"))
+              total, bad, errors, skipped = (sum(int(s.get(k, 0)) for s in suites) for k in ("tests", "failures", "errors", "skipped"))
+              failed = bad + errors
+              state = "failure" if failed else "success" if total else "error"
+              print(f"{state}|{total - failed - skipped} прошло, {failed} упало" + (f", {skipped} пропущено" if skipped else ""))
+          PY
+          IFS='|' read -r state text < result.txt
+          gh api "$STATUS_URL" -f context=tests -f state="$state" -f description="$text" -f target_url="$RUN_URL" --silent
